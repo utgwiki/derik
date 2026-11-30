@@ -6,16 +6,19 @@ const {
     GuildScheduledEventEntityType,
     GuildScheduledEventPrivacyLevel,
     MessageFlags,
-    PermissionFlagsBits,
     TextDisplayBuilder
 } = require("discord.js");
 const { COMMANDS, TRACKER, EVENT_TRACKER } = require("../config.js");
+const {
+    isServerEventsEnabled,
+    canManageServerEvents
+} = require("./serverEventsConfig.js");
 
 const statePath = path.join(__dirname, "..", "tracker", "eventchecker.json");
 let state = {};
 const activeChecks = new Set();
 const channelCache = new Map();
-let scheduledEventsWarningShown = false;
+const warnedGuilds = new Set();
 
 function loadState() {
     if (!fs.existsSync(statePath)) {
@@ -250,22 +253,6 @@ function isEventLive(startUtc, endUtc, now) {
     return Number.isFinite(start) && start <= now && (!Number.isFinite(end) || end > now);
 }
 
-async function canCreateScheduledEvents(guild) {
-    if (!guild) return false;
-    let member = guild.members.me;
-    if (!member) {
-        try {
-            member = await guild.members.fetchMe();
-        } catch {
-            return false;
-        }
-    }
-    const permissions = member?.permissions;
-    return Boolean(permissions?.has?.(
-        PermissionFlagsBits.CreateEvents | PermissionFlagsBits.ManageEvents
-    ));
-}
-
 function getScheduledEventOptions(event) {
     const { startUtc, endUtc } = getEventTime(event);
     const start = new Date(startUtc);
@@ -312,12 +299,27 @@ function scheduledEventNeedsUpdate(discordEvent, options) {
         (discordEvent.entityMetadata?.location || "") !== options.entityMetadata.location;
 }
 
+// One mapping per guild, so the same Roblox event can be mirrored in several
+// servers. Older state files used a single flat map, which is adopted here.
+function getGuildEventMap(record, guildId) {
+    if (!record.discordEvents || typeof record.discordEvents !== "object") {
+        record.discordEvents = {};
+    }
+    const values = Object.values(record.discordEvents);
+    if (values.length > 0 && values.every(value => typeof value === "string")) {
+        record.discordEvents = { [guildId]: record.discordEvents };
+    }
+    if (!record.discordEvents[guildId] || typeof record.discordEvents[guildId] !== "object") {
+        record.discordEvents[guildId] = {};
+    }
+    return record.discordEvents[guildId];
+}
+
 // Runs on every poll, including the first one. A Discord event is matched by
 // its persisted ID first and by its Roblox event link second, so a lost state
 // file or a reschedule can never produce a duplicate. Only mismatched details
 // are edited; unchanged events are left alone.
-async function reconcileDiscordEvents(guild, events, record) {
-    const mapping = record.discordEvents || (record.discordEvents = {});
+async function reconcileDiscordEvents(guild, events, mapping) {
     let existing;
     try {
         existing = await guild.scheduledEvents.fetch();
@@ -439,17 +441,25 @@ async function checkEventTracker(client, game) {
             channelCache.set(channelId, channel);
         }
 
-        // Creating Discord scheduled events is opt-in and only attempted when
-        // the bot actually has permission in the announcement's guild.
-        const createDiscordEvents = EVENT_TRACKER?.createDiscordEvents === true;
-        const guild = channel?.guild || null;
-        const canSyncEvents = createDiscordEvents && await canCreateScheduledEvents(guild);
-        if (createDiscordEvents && !canSyncEvents && !scheduledEventsWarningShown) {
-            console.warn(
-                `Event tracker cannot create Discord scheduled events in guild ${guild?.id || "unknown"}: ` +
-                "missing Create Events permission (or no guild)."
-            );
-            scheduledEventsWarningShown = true;
+        // Mirror scheduled events in every server where they are enabled, not
+        // just the server holding the announcement channel.
+        const enabledGuilds = [];
+        try {
+            const guilds = await client.guilds.fetch();
+            for (const guild of guilds.values()) {
+                if (!isServerEventsEnabled(guild.id)) continue;
+                if (await canManageServerEvents(guild)) {
+                    enabledGuilds.push(guild);
+                } else if (!warnedGuilds.has(guild.id)) {
+                    warnedGuilds.add(guild.id);
+                    console.warn(
+                        `Event tracker cannot create Discord scheduled events in guild ${guild.id}: ` +
+                        "missing Manage Events / Create Events permission."
+                    );
+                }
+            }
+        } catch (error) {
+            console.warn("Could not list guilds for event sync:", error.message);
         }
 
         const snapshot = {};
@@ -497,9 +507,11 @@ async function checkEventTracker(client, game) {
         record.seeded = true;
         state[universeId] = record;
 
-        // Reconcile on every poll (including launch/baseline), so an event that
-        // was announced before but has no Discord event gets one on startup.
-        if (canSyncEvents) await reconcileDiscordEvents(guild, events, record);
+        // Reconcile on every poll (including launch/baseline), in every enabled
+        // server, so an announced event with no calendar entry gets one.
+        for (const guild of enabledGuilds) {
+            await reconcileDiscordEvents(guild, events, getGuildEventMap(record, guild.id));
+        }
         // Persist before sending: if a send fails, the next poll must not ping
         // the role a second time for the same event or duplicate its calendar entry.
         saveState();

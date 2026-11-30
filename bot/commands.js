@@ -182,6 +182,28 @@ const allCommands = [
             },
             ephemeralOption
         ]
+    },
+    {
+        name: 'config',
+        description: 'Configure bot settings for this server',
+        default_member_permissions: '8', // Administrator
+        contexts: [0], // Guild only
+        integration_types: [0],
+        options: [
+            {
+                name: 'serverevents',
+                description: 'Set whether tracked Roblox events create Discord server events',
+                type: 1, // SUB_COMMAND
+                options: [
+                    {
+                        name: 'enabled',
+                        description: 'true to create server events, false to stop',
+                        type: 5, // BOOLEAN
+                        required: true
+                    }
+                ]
+            }
+        ]
     }
 ];
 

@@ -36,6 +36,7 @@ const COMMANDS = {
     random: true,
     cosmetic: true,
     tracker: true,
+    config: true,
 };
 
 // The tracker is enabled by COMMANDS.tracker. These values are kept here so
@@ -64,6 +65,7 @@ const EVENT_TRACKER = {
     visibility: "public",
     lookaheadDays: 365,
     pastEventGraceDays: 7,
+    // Default for servers that have not used /config serverevents.
     createDiscordEvents: true,
     intervalMs: 5 * 60 * 1000,
     maxPages: 10,

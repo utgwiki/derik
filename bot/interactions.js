@@ -19,6 +19,10 @@ const {
     NOT_FOUND_DELETE_MS
 } = require("../config.js");
 const { getBotName } = require("./name.js");
+const {
+    setServerEventsEnabled,
+    canManageServerEvents
+} = require("../functions/serverEventsConfig.js");
 const { fetch, truncateToParagraphs: truncateContentToParagraphs } = require("../functions/utils.js");
 
 const {
@@ -30,7 +34,8 @@ const {
     ButtonBuilder,
     ButtonStyle,
     ActionRowBuilder,
-    MessageFlags
+    MessageFlags,
+    PermissionFlagsBits
 } = require("discord.js");
 
 
@@ -686,6 +691,38 @@ async function handleInteraction(interaction) {
     }
 
     if (!interaction.isCommand()) return;
+
+    if (interaction.commandName === 'config') {
+        try {
+            if (!interaction.inGuild() || !interaction.guild) {
+                return interaction.reply({
+                    content: 'This setting can only be changed in a server.',
+                    flags: MessageFlags.Ephemeral
+                });
+            }
+            if (!interaction.memberPermissions?.has?.(PermissionFlagsBits.Administrator)) {
+                return interaction.reply({
+                    content: 'You need the **Administrator** permission to change this setting.',
+                    flags: MessageFlags.Ephemeral
+                });
+            }
+            const subCommand = interaction.options.getSubcommand(false);
+            if (subCommand !== 'serverevents') {
+                return interaction.reply({ content: 'Unknown setting.', flags: MessageFlags.Ephemeral });
+            }
+
+            const enabled = interaction.options.getBoolean('enabled', true);
+            const canManage = await canManageServerEvents(interaction.guild);
+            setServerEventsEnabled(interaction.guild.id, enabled);
+
+            const content = enabled && !canManage
+                ? 'Server events are enabled, but I do not have the **Manage Events** (or Create Events) permission here, so I cannot create them yet. Grant it and they will be created automatically.'
+                : `Server events are now **${enabled ? 'enabled' : 'disabled'}** for this server.`;
+            return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+        } catch (err) {
+            return sendInteractionError(interaction, err, 'config');
+        }
+    }
 
     if (interaction.commandName === 'contribs') {
         try {

@@ -26,6 +26,7 @@ const COMMANDS = {
     random: true,
     cosmetic: true,
     tracker: true,
+    config: true,
 };
 
 // Set COMMANDS.tracker to false to disable all tracker checks and pings.
